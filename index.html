@@ -5877,12 +5877,73 @@
     window.__cvCloudBridge.init();
   </script>
 <!-- ========================================================
-     KINETIC LAB 整合補丁 (V5)：
-     1. 標點視窗「🟢 場上 5 人專屬高亮框」與板凳分區
-     2. 時間流水帳「✏️ 修改紀錄」功能 (免刪重標，支援進攻與對方防守)
-     3. 設定面板「✏️ 改名」功能 (戰術、球員背號姓名、接續、失誤類型)
-     4. 先發／換人幽靈 ID 自動清理 & 上場時間 (MIN / MPG)
+     KINETIC LAB 整合補丁 (V7)：
+     1. 場上 5 人膠囊「點一下 1 對 1 秒換」免開換人視窗
+     2. 標點視窗 iPad 緊湊排版 + 儲存列置底固定 + And-1 / 投失2罰 快捷
+     3. 標點視窗「🟢 場上 5 人專屬高亮框」與板凳分區
+     4. 時間流水帳「✏️ 修改紀錄」 & 設定面板「✏️ 改名」
+     5. 陣容效率卡片「🕒 在場明細」
+     6. 先發／換人幽靈 ID 自動清理 & 上場時間 (MIN / MPG)
      ======================================================== -->
+<style>
+  @media (min-width: 640px) {
+    #eventModal .modal-card {
+      max-width: 760px !important;
+      padding: 12px 14px !important;
+      gap: 8px !important;
+    }
+  }
+  #eventModal .modal-head {
+    padding-bottom: 6px !important;
+  }
+  #eventModal .click-chip {
+    padding: 6px 9px;
+  }
+  #eventModal .ev-compact-row {
+    display: grid;
+    grid-template-columns: 1.25fr 1fr;
+    gap: 8px;
+    align-items: start;
+  }
+  @media (max-width: 639px) {
+    #eventModal .ev-compact-row {
+      grid-template-columns: 1fr;
+    }
+  }
+  #eventModal .ev-sticky-save {
+    position: sticky;
+    bottom: -12px;
+    background: #0e1629;
+    border-top: 1px solid #334155;
+    padding: 8px 0 4px;
+    margin-top: 2px;
+    display: flex;
+    gap: 6px;
+    z-index: 5;
+  }
+  #activeLineupChips .lineup-pill {
+    cursor: pointer;
+    padding: 4px 8px;
+    font-size: 12px;
+  }
+  #activeLineupChips .lineup-pill.quick-sub-target {
+    border-color: #f59e0b;
+    background: rgba(245, 158, 11, 0.22);
+    box-shadow: 0 0 10px rgba(245, 158, 11, 0.45);
+  }
+  #quickSubTray {
+    width: 100%;
+    margin-top: 6px;
+    padding: 7px 8px;
+    border-radius: 8px;
+    background: #090e1d;
+    border: 1.5px solid #f59e0b;
+    display: none;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+</style>
 <script>
 (function() {
   function initKineticPatch() {
@@ -5916,19 +5977,214 @@
       } catch (e) {}
     }
 
-    function getActiveMatchInState(st) {
+    function getActiveTeamInState(st) {
       if (!st || !Array.isArray(st.teams)) return null;
-      var team = st.teams.find(function(t) { return t.id === st.activeTeamId; }) || st.teams[0];
+      return st.teams.find(function(t) { return t.id === st.activeTeamId; }) || st.teams[0];
+    }
+
+    function getActiveSeasonInState(st) {
+      var team = getActiveTeamInState(st);
       if (!team || !Array.isArray(team.seasons)) return null;
-      var season = team.seasons.find(function(s) { return s.id === st.activeSeasonId; }) || team.seasons[0];
+      return team.seasons.find(function(s) { return s.id === st.activeSeasonId; }) || team.seasons[0];
+    }
+
+    function getActiveMatchInState(st) {
+      var season = getActiveSeasonInState(st);
       if (!season || !Array.isArray(season.matches)) return null;
       return season.matches.find(function(m) { return m.id === st.activeMatchId; }) || season.matches[0];
     }
 
+    function jerseySort(ids, players) {
+      return ids.slice().sort(function(a, b) {
+        var pa = players.find(function(x) { return x.id === a; }) || { num: '999' };
+        var pb = players.find(function(x) { return x.id === b; }) || { num: '999' };
+        var na = String(pa.num || '').trim(), nb = String(pb.num || '').trim();
+        if (na === '00' && nb === '0') return 1;
+        if (na === '0' && nb === '00') return -1;
+        var va = parseInt(na, 10), vb = parseInt(nb, 10);
+        if (!isNaN(va) && !isNaN(vb) && va !== vb) return va - vb;
+        return na.localeCompare(nb, 'zh-Hant');
+      });
+    }
+
     // --------------------------------------------------------
-    // 功能 1：標點彈窗「🟢 場上 5 人專屬高亮框」
+    // 功能 0：點場上 5 人膠囊 → 1 對 1 秒換
     // --------------------------------------------------------
+    var quickSubOutId = null;
+
+    function closeQuickSubTray() {
+      quickSubOutId = null;
+      var tray = document.getElementById('quickSubTray');
+      if (tray) tray.style.display = 'none';
+      document.querySelectorAll('#activeLineupChips .lineup-pill').forEach(function(el) {
+        el.classList.remove('quick-sub-target');
+      });
+    }
+
+    function swapOnePlayer(outId, inId) {
+      var st = readRawState();
+      var team = getActiveTeamInState(st);
+      var m = getActiveMatchInState(st);
+      if (!st || !team || !m) return;
+
+      var cur = Array.isArray(st.activeLineup) ? st.activeLineup.slice() : [];
+      var idx = cur.indexOf(outId);
+      if (idx === -1) return;
+      cur[idx] = inId;
+      cur = jerseySort(cur, team.players || []);
+
+      st.activeLineup = cur.slice();
+      m.activeLineup = cur.slice();
+      closeQuickSubTray();
+      writeAndSyncState(st);
+    }
+
+    function bindQuickSubOnLineupBar() {
+      var bar = document.getElementById('matchLineupBar');
+      var chipsBox = document.getElementById('activeLineupChips');
+      if (!bar || !chipsBox) return;
+
+      var tray = document.getElementById('quickSubTray');
+      if (!tray) {
+        tray = document.createElement('div');
+        tray.id = 'quickSubTray';
+        bar.appendChild(tray);
+      }
+
+      var st = readRawState();
+      var team = getActiveTeamInState(st);
+      if (!team) return;
+
+      var numToId = {};
+      (team.players || []).forEach(function(p) {
+        numToId[String(p.num).trim()] = p.id;
+      });
+
+      chipsBox.querySelectorAll('.lineup-pill').forEach(function(pill) {
+        var match = pill.innerText.match(/#([^\s]+)/);
+        if (!match) return;
+        var pid = numToId[match[1]];
+        if (!pid) return;
+
+        pill.title = '點一下直接換人';
+        pill.classList.toggle('quick-sub-target', pid === quickSubOutId);
+
+        pill.onclick = function() {
+          if (quickSubOutId === pid) {
+            closeQuickSubTray();
+            return;
+          }
+          quickSubOutId = pid;
+          bindQuickSubOnLineupBar();
+
+          var freshSt = readRawState();
+          var freshTeam = getActiveTeamInState(freshSt);
+          if (!freshTeam) return;
+          var onCourt = freshSt.activeLineup || [];
+          var outP = (freshTeam.players || []).find(function(x) { return x.id === pid; });
+          var bench = (freshTeam.players || []).filter(function(p) { return onCourt.indexOf(p.id) === -1; });
+
+          tray.innerHTML = '';
+          var lbl = document.createElement('span');
+          lbl.style.cssText = 'font-size:11px;font-weight:900;color:#fbbf24;';
+          lbl.innerText = '換下 #' + (outP ? outP.num + ' ' + outP.name : '') + ' →';
+          tray.appendChild(lbl);
+
+          if (bench.length === 0) {
+            var empty = document.createElement('span');
+            empty.style.cssText = 'font-size:11px;color:#94a3b8;';
+            empty.innerText = '沒有板凳球員';
+            tray.appendChild(empty);
+          } else {
+            bench.forEach(function(bp) {
+              var b = document.createElement('button');
+              b.type = 'button';
+              b.className = 'btn';
+              b.style.cssText = 'padding:6px 10px;font-size:12px;border-color:#38bdf8;';
+              b.innerText = '#' + bp.num + ' ' + bp.name;
+              b.onclick = function() { swapOnePlayer(pid, bp.id); };
+              tray.appendChild(b);
+            });
+          }
+
+          var cancelBtn = document.createElement('button');
+          cancelBtn.type = 'button';
+          cancelBtn.className = 'btn';
+          cancelBtn.style.cssText = 'margin-left:auto;padding:4px 8px;font-size:11px;';
+          cancelBtn.innerText = '取消';
+          cancelBtn.onclick = closeQuickSubTray;
+          tray.appendChild(cancelBtn);
+
+          tray.style.display = 'flex';
+        };
+      });
+    }
+
+    // --------------------------------------------------------
+    // 功能 1：標點彈窗「🟢 場上 5 人高亮」+ 緊湊排版 + 固定儲存列
+    // --------------------------------------------------------
+    function applyEventModalCompactLayout() {
+      var card = document.querySelector('#eventModal .modal-card');
+      if (!card || card.dataset.compactApplied === '1') return;
+      card.dataset.compactApplied = '1';
+
+      var btnMade = document.getElementById('btnResMade');
+      var outcomeBlock = btnMade ? btnMade.closest('div').parentElement : null;
+      var qualityBlock = document.getElementById('rowShotQuality');
+      if (outcomeBlock && qualityBlock && outcomeBlock.parentElement === card) {
+        var row = document.createElement('div');
+        row.className = 'ev-compact-row';
+        card.insertBefore(row, outcomeBlock);
+        row.appendChild(outcomeBlock);
+        row.appendChild(qualityBlock);
+      }
+
+      var saveBtn = card.querySelector('button[onclick*="saveRecordEvent"]');
+      if (saveBtn) {
+        var sticky = document.createElement('div');
+        sticky.className = 'ev-sticky-save';
+
+        var and1Btn = document.createElement('button');
+        and1Btn.type = 'button';
+        and1Btn.className = 'btn btn-warning';
+        and1Btn.style.cssText = 'padding:10px 9px;font-size:12px;flex-shrink:0;';
+        and1Btn.innerText = 'And-1';
+        and1Btn.onclick = function() {
+          window.cv.setModalOutcome('MADE');
+          var foulBtn = document.getElementById('btnToggleFoulDrawn');
+          if (foulBtn && !foulBtn.classList.contains('active-amber')) window.cv.toggleFoulDrawn();
+          window.cv.setFTPreset(1, 1);
+        };
+
+        var foul2Btn = document.createElement('button');
+        foul2Btn.type = 'button';
+        foul2Btn.className = 'btn btn-purple';
+        foul2Btn.style.cssText = 'padding:10px 9px;font-size:12px;flex-shrink:0;';
+        foul2Btn.innerText = '投失2罰';
+        foul2Btn.onclick = function() {
+          window.cv.setModalOutcome('MISS');
+          var foulBtn = document.getElementById('btnToggleFoulDrawn');
+          if (foulBtn && !foulBtn.classList.contains('active-amber')) window.cv.toggleFoulDrawn();
+          window.cv.setFTPreset(2, 2);
+        };
+
+        saveBtn.style.marginTop = '0';
+        saveBtn.style.flex = '1';
+        saveBtn.style.width = 'auto';
+
+        saveBtn.parentNode.insertBefore(sticky, saveBtn);
+        sticky.appendChild(and1Btn);
+        sticky.appendChild(foul2Btn);
+        sticky.appendChild(saveBtn);
+      }
+
+      var contHint = card.querySelector('#rowContinuationBlock > span');
+      if (contHint) contHint.style.display = 'none';
+    }
+
     function enhanceEventModalPlayers() {
+      applyEventModalCompactLayout();
+
       var container = document.getElementById('modalPlayerSelectChips');
       if (!container) return;
 
@@ -5949,24 +6205,25 @@
       container.innerHTML = '';
       container.style.display = 'flex';
       container.style.flexDirection = 'column';
-      container.style.gap = '8px';
+      container.style.gap = '6px';
 
       var onCourtBox = document.createElement('div');
       onCourtBox.className = 'on-court-highlight-box';
-      onCourtBox.style.cssText = 'background:rgba(37,99,235,0.14);border:1.5px solid #38bdf8;border-radius:9px;padding:8px;display:flex;flex-direction:column;gap:6px;box-shadow:0 0 12px rgba(56,189,248,0.18);';
+      onCourtBox.style.cssText = 'background:rgba(37,99,235,0.14);border:1.5px solid #38bdf8;border-radius:9px;padding:7px 8px;display:flex;flex-direction:column;gap:5px;box-shadow:0 0 12px rgba(56,189,248,0.18);';
 
       var onCourtHeader = document.createElement('div');
       onCourtHeader.style.cssText = 'display:flex;justify-content:space-between;align-items:center;font-size:11px;font-weight:900;color:#38bdf8;';
-      onCourtHeader.innerHTML = '<span>🟢 場上 5 人 (On-Court · 快速點選)</span><span style="font-size:10px;color:#93c5fd;">目前在場陣容</span>';
+      onCourtHeader.innerHTML = '<span>🟢 場上 5 人</span><span style="font-size:10px;color:#93c5fd;">快點選射手</span>';
       onCourtBox.appendChild(onCourtHeader);
 
       var onCourtGrid = document.createElement('div');
-      onCourtGrid.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;';
+      onCourtGrid.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fit,minmax(92px,1fr));gap:6px;';
       onCourtChips.forEach(function(btn) {
         btn.innerHTML = btn.innerHTML.replace(/<span[^>]*>\(場上\)<\/span>/g, '').trim();
-        btn.style.padding = '8px 12px';
+        btn.style.padding = '9px 8px';
         btn.style.fontSize = '12px';
         btn.style.fontWeight = '900';
+        btn.style.justifyContent = 'center';
         onCourtGrid.appendChild(btn);
       });
       onCourtBox.appendChild(onCourtGrid);
@@ -5974,17 +6231,17 @@
 
       if (benchChips.length > 0) {
         var benchBox = document.createElement('div');
-        benchBox.style.cssText = 'background:#090e1d;border:1px solid #1e2e4e;border-radius:8px;padding:6px 8px;display:flex;flex-direction:column;gap:5px;opacity:0.85;';
+        benchBox.style.cssText = 'background:#090e1d;border:1px solid #1e2e4e;border-radius:8px;padding:5px 7px;display:flex;flex-direction:column;gap:4px;opacity:0.85;';
 
         var benchHeader = document.createElement('div');
         benchHeader.style.cssText = 'font-size:10px;font-weight:700;color:#64748b;';
-        benchHeader.innerText = '🪑 場下板凳球員 (Bench)';
+        benchHeader.innerText = '🪑 板凳';
         benchBox.appendChild(benchHeader);
 
         var benchGrid = document.createElement('div');
-        benchGrid.style.cssText = 'display:flex;flex-wrap:wrap;gap:5px;';
+        benchGrid.style.cssText = 'display:flex;flex-wrap:wrap;gap:4px;';
         benchChips.forEach(function(btn) {
-          btn.style.padding = '4px 8px';
+          btn.style.padding = '4px 7px';
           btn.style.fontSize = '11px';
           benchGrid.appendChild(btn);
         });
@@ -6010,13 +6267,13 @@
     window.cv.openEventModal = function(x, y) {
       window.__cvEditingEventId = null;
       var saveBtn = document.querySelector('#eventModal button[onclick*="saveRecordEvent"]');
-      if (saveBtn) saveBtn.innerText = '💾 確認儲存點位與戰術數據';
+      if (saveBtn) saveBtn.innerText = '💾 儲存';
       origOpenEventModal.apply(this, arguments);
       enhanceEventModalPlayers();
     };
 
     // --------------------------------------------------------
-    // 功能 2：時間流水帳「✏️ 修改紀錄」功能 (支援進攻點位 & 對方防守)
+    // 功能 2：時間流水帳「✏️ 修改紀錄」功能
     // --------------------------------------------------------
     window.__cvEditingEventId = null;
     window.__cvEditingDefId = null;
@@ -6036,9 +6293,8 @@
       if (titleEl) titleEl.innerText = '✏️ 修改進攻紀錄 (' + ev.quarter + ' ' + ev.time + ')';
 
       var saveBtn = document.querySelector('#eventModal button[onclick*="saveRecordEvent"]');
-      if (saveBtn) saveBtn.innerText = '✅ 儲存修改並覆蓋原紀錄';
+      if (saveBtn) saveBtn.innerText = '✅ 覆蓋儲存';
 
-      // 還原原本點選的球員、戰術、結果、接續、品質與罰球
       if (ev.playerId) window.cv.selectModalPlayer(ev.playerId);
       if (ev.tacticId) window.cv.selectModalTactic(ev.tacticId);
       if (ev.outcome) window.cv.setModalOutcome(ev.outcome);
@@ -6046,7 +6302,6 @@
       if (ev.tovReason) window.cv.selectModalTov(ev.tovReason);
       if (ev.quality) window.cv.setModalQuality(ev.quality);
 
-      // 校正 2分/3分、二次進攻與犯規狀態
       var badge = document.getElementById('badgeShotType');
       if (badge) {
         var curIs3 = badge.innerText.indexOf('3分') !== -1;
@@ -6072,15 +6327,12 @@
         return;
       }
 
-      // 取得編輯前的原始時間戳記、節次與場上5人
       var oldSt = readRawState();
       var oldM = getActiveMatchInState(oldSt);
       var oldEv = (oldM && oldM.events) ? oldM.events.find(function(x) { return x.id === editId; }) : null;
 
-      // 先讓原函式產生一筆最新設定的事件在陣列最前面
       origSaveRecordEvent.apply(this, arguments);
 
-      // 把新產生在 [0] 的事件替換回原本 editId 的位置，並保留原始時間、節次與座標
       var newSt = readRawState();
       var newM = getActiveMatchInState(newSt);
       if (newM && Array.isArray(newM.events) && newM.events.length > 0 && oldEv) {
@@ -6164,12 +6416,11 @@
     }
 
     // --------------------------------------------------------
-    // 功能 3：設定面板「✏️ 改名」功能 (戰術、球員、接續、失誤類型)
+    // 功能 3：設定面板「✏️ 改名」功能
     // --------------------------------------------------------
     window.__cvRenameItem = function(category, keyOrIndex) {
       var st = readRawState();
-      if (!st || !Array.isArray(st.teams)) return;
-      var team = st.teams.find(function(t) { return t.id === st.activeTeamId; }) || st.teams[0];
+      var team = getActiveTeamInState(st);
       if (!team) return;
 
       if (category === 'PLAYER') {
@@ -6204,7 +6455,6 @@
         if (!newTov || !newTov.trim()) return;
         newTov = newTov.trim();
         team.tovTypes[idx] = newTov;
-        // 同步更新歷史紀錄中的失誤文字
         (team.seasons || []).forEach(function(s) {
           (s.matches || []).forEach(function(m) {
             (m.events || []).forEach(function(e) {
@@ -6219,7 +6469,6 @@
     };
 
     function injectEditButtonsIntoSettings() {
-      // 1. 球員改名
       var pList = document.getElementById('settingsPlayerList');
       if (pList) {
         pList.querySelectorAll('div').forEach(function(row) {
@@ -6242,7 +6491,6 @@
         });
       }
 
-      // 2. 戰術改名
       var tList = document.getElementById('settingsTacticList');
       if (tList) {
         tList.querySelectorAll('div').forEach(function(row) {
@@ -6265,7 +6513,6 @@
         });
       }
 
-      // 3. 接續分支改名
       var cList = document.getElementById('settingsContinuationList');
       if (cList) {
         cList.querySelectorAll('div').forEach(function(row) {
@@ -6290,7 +6537,6 @@
         });
       }
 
-      // 4. 失誤類型改名
       var tovList = document.getElementById('settingsTovList');
       if (tovList) {
         tovList.querySelectorAll('.badge-capsule').forEach(function(chip) {
@@ -6323,7 +6569,209 @@
     };
 
     // --------------------------------------------------------
-    // 功能 4：幽靈 ID 自動清理 & 上場時間 (MIN / MPG)
+    // 功能 4：陣容卡片「🕒 在場明細」
+    // --------------------------------------------------------
+    function parseClockSec(tStr) {
+      var parts = String(tStr || '00:00').split(':');
+      return (parseInt(parts[0], 10) || 0) * 60 + (parseInt(parts[1], 10) || 0);
+    }
+
+    function quarterRank(q) {
+      var order = { Q1: 1, Q2: 2, Q3: 3, Q4: 4, OT1: 5, OT2: 6 };
+      return order[q] || 9;
+    }
+
+    function buildLineupLogEntries(pids, isSeason) {
+      var st = readRawState();
+      var team = getActiveTeamInState(st);
+      var season = getActiveSeasonInState(st);
+      if (!team || !season) return [];
+
+      var matches = [];
+      if (isSeason) {
+        var checkedIds = [];
+        document.querySelectorAll('#seasonMatchMultiChipsGrid button.checked').forEach(function(btn) {
+          var m = (btn.getAttribute('onclick') || '').match(/toggleSeasonMatchSelection\('([^']+)'\)/);
+          if (m) checkedIds.push(m[1]);
+        });
+        matches = (season.matches || []).filter(function(m) {
+          return checkedIds.length === 0 || checkedIds.indexOf(m.id) !== -1;
+        });
+      } else {
+        var activeM = getActiveMatchInState(st);
+        if (activeM) matches = [activeM];
+      }
+
+      var qChip = document.querySelector('#matchQuarterFilterBar .view-chip.active');
+      var activeQ = (!isSeason && qChip && qChip.id !== 'chipViewALL') ? qChip.id.replace('chipView', '') : 'ALL';
+
+      var sfPlayer = isSeason ? ((document.getElementById('selSeasonPlayer') || {}).value || 'ALL') : 'ALL';
+      var sfTactic = isSeason ? ((document.getElementById('selSeasonTactic') || {}).value || 'ALL') : 'ALL';
+      var sfQuality = isSeason ? ((document.getElementById('selSeasonQuality') || {}).value || 'ALL') : 'ALL';
+
+      var pMap = {}, tMap = {};
+      (team.players || []).forEach(function(p) { pMap[p.id] = '#' + p.num + ' ' + p.name; });
+      (team.tactics || []).forEach(function(t) { tMap[t.id] = t.name; });
+
+      var defLabels = {
+        STOP: '防守成功',
+        FORCED_TOV: '迫使失誤',
+        OPP_2P: '被進 2 分',
+        OPP_3P: '被進 3 分',
+        OPP_FT: '對手罰球'
+      };
+
+      function containsCombo(lineup) {
+        if (!Array.isArray(lineup) || pids.length === 0) return false;
+        return pids.every(function(id) { return lineup.indexOf(id) !== -1; });
+      }
+
+      var entries = [];
+      matches.forEach(function(m) {
+        (m.events || []).forEach(function(e) {
+          if (activeQ !== 'ALL' && e.quarter !== activeQ) return;
+          if (sfPlayer !== 'ALL' && e.playerId !== sfPlayer) return;
+          if (sfTactic !== 'ALL' && e.tacticId !== sfTactic) return;
+          if (sfQuality !== 'ALL' && (e.outcome === 'FOUL_BEFORE' || e.outcome === 'TOV' || e.quality !== sfQuality)) return;
+          if (!containsCombo(e.lineup)) return;
+
+          var res = e.outcome === 'MADE' ? (e.is3Pt ? '3分進' : '2分進')
+            : (e.outcome === 'MISS' ? (e.is3Pt ? '3分沒進' : '2分沒進')
+            : (e.outcome === 'FOUL_BEFORE' ? '未投被犯'
+            : ('失誤' + (e.tovReason ? '(' + e.tovReason + ')' : ''))));
+          var ft = e.fta > 0 ? (' · 罰' + e.ftm + '/' + e.fta) : '';
+
+          entries.push({
+            matchName: m.name,
+            quarter: e.quarter || 'Q1',
+            time: e.time || '00:00',
+            type: 'OFF',
+            text: (pMap[e.playerId] || '球員') + ' · ' + (tMap[e.tacticId] || '戰術') + ' → ' + res + ft
+          });
+        });
+
+        (m.defPoss || []).forEach(function(d) {
+          if (activeQ !== 'ALL' && d.quarter !== activeQ) return;
+          if (sfPlayer !== 'ALL' && (!d.lineup || d.lineup.indexOf(sfPlayer) === -1)) return;
+          if (!containsCombo(d.lineup)) return;
+
+          var txt = defLabels[d.outcome] || d.outcome;
+          if (d.pts > 0) txt += ' (-' + d.pts + ')';
+          entries.push({
+            matchName: m.name,
+            quarter: d.quarter || 'Q1',
+            time: d.time || '00:00',
+            type: 'DEF',
+            text: '對方進攻：' + txt
+          });
+        });
+      });
+
+      entries.sort(function(a, b) {
+        if (a.matchName !== b.matchName) return a.matchName < b.matchName ? -1 : 1;
+        var qa = quarterRank(a.quarter), qb = quarterRank(b.quarter);
+        if (qa !== qb) return qa - qb;
+        return parseClockSec(b.time) - parseClockSec(a.time);
+      });
+
+      return entries;
+    }
+
+    function summarizeWindows(entries, isSeason) {
+      var groups = [];
+      entries.forEach(function(en) {
+        var last = groups[groups.length - 1];
+        if (last && last.matchName === en.matchName && last.quarter === en.quarter) {
+          last.end = en.time;
+        } else {
+          groups.push({ matchName: en.matchName, quarter: en.quarter, start: en.time, end: en.time });
+        }
+      });
+      return groups.map(function(g) {
+        var span = (g.start === g.end) ? g.start : (g.start + '–' + g.end);
+        var prefix = isSeason ? (g.matchName.split(' ')[0] + ' ') : '';
+        return prefix + g.quarter + ' ' + span;
+      }).join(' · ');
+    }
+
+    function injectLineupActivityDrawers(containerId, isSeason) {
+      var container = document.getElementById(containerId);
+      if (!container) return;
+
+      var st = readRawState();
+      var team = getActiveTeamInState(st);
+      if (!team) return;
+
+      var labelToId = {};
+      (team.players || []).forEach(function(p) {
+        labelToId['#' + p.num + ' ' + p.name] = p.id;
+      });
+
+      container.querySelectorAll('.lineup-rank-item').forEach(function(card) {
+        if (card.querySelector('.btn-lineup-activity')) return;
+
+        var pids = [];
+        card.querySelectorAll('.badge-capsule').forEach(function(cap) {
+          var id = labelToId[cap.innerText.trim()];
+          if (id) pids.push(id);
+        });
+        if (pids.length === 0) return;
+
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn btn-lineup-activity';
+        btn.style.cssText = 'align-self:flex-start;padding:3px 8px;font-size:10px;color:#93c5fd;';
+        btn.innerText = '🕒 在場明細';
+
+        var panel = document.createElement('div');
+        panel.style.cssText = 'display:none;background:#090e1d;border:1px solid #1e2e4e;border-radius:7px;padding:7px 8px;flex-direction:column;gap:5px;';
+
+        btn.onclick = function() {
+          if (panel.style.display === 'flex') {
+            panel.style.display = 'none';
+            btn.innerText = '🕒 在場明細';
+            return;
+          }
+          var entries = buildLineupLogEntries(pids, isSeason);
+          btn.innerText = '▴ 收合明細 (' + entries.length + ')';
+          if (entries.length === 0) {
+            panel.innerHTML = '<span style="font-size:10px;color:#64748b;">目前篩選條件下沒有紀錄。</span>';
+          } else {
+            var winTxt = summarizeWindows(entries, isSeason);
+            var rowsHtml = entries.map(function(en) {
+              var col = en.type === 'OFF' ? '#38bdf8' : '#f59e0b';
+              var tag = (isSeason ? (en.matchName.split(' ')[0] + ' ') : '') + en.quarter + ' ' + en.time;
+              return '<div style="display:flex;gap:6px;align-items:baseline;font-size:10px;line-height:1.4;border-top:1px solid rgba(255,255,255,0.05);padding-top:3px;">' +
+                '<span style="font-family:monospace;color:' + col + ';flex-shrink:0;">' + tag + '</span>' +
+                '<span style="color:#e2e8f0;">' + en.text + '</span>' +
+              '</div>';
+            }).join('');
+            panel.innerHTML =
+              '<div style="font-size:10px;color:#93c5fd;font-family:monospace;">時段：' + winTxt + '</div>' +
+              '<div style="display:flex;flex-direction:column;gap:3px;max-height:190px;overflow-y:auto;">' + rowsHtml + '</div>';
+          }
+          panel.style.display = 'flex';
+        };
+
+        card.appendChild(btn);
+        card.appendChild(panel);
+      });
+    }
+
+    var origRenderLineupLadder = window.cv.renderLineupLadder;
+    window.cv.renderLineupLadder = function() {
+      origRenderLineupLadder.apply(this, arguments);
+      injectLineupActivityDrawers('lineupLadderList', false);
+    };
+
+    var origRenderSeasonAnalytics = window.cv.renderSeasonAnalytics;
+    window.cv.renderSeasonAnalytics = function() {
+      origRenderSeasonAnalytics.apply(this, arguments);
+      injectLineupActivityDrawers('seasonLineupLadderList', true);
+    };
+
+    // --------------------------------------------------------
+    // 功能 5：幽靈 ID 自動清理 & 上場時間 (MIN / MPG)
     // --------------------------------------------------------
     function purgeGhostPlayersInDOMAndState() {
       try {
@@ -6572,16 +7020,22 @@
     window.cv.renderAll = function() {
       origRenderAll.apply(this, arguments);
       purgeGhostPlayersInDOMAndState();
+      bindQuickSubOnLineupBar();
       injectMinutesColumns();
       injectEditButtonsIntoPbp();
+      injectLineupActivityDrawers('lineupLadderList', false);
+      injectLineupActivityDrawers('seasonLineupLadderList', true);
     };
 
     var origApplyRemote = window.cv.applyRemoteState;
     window.cv.applyRemoteState = function(parsed) {
       origApplyRemote.apply(this, arguments);
       sanitizeStoredGhostLineups();
+      bindQuickSubOnLineupBar();
       injectMinutesColumns();
       injectEditButtonsIntoPbp();
+      injectLineupActivityDrawers('lineupLadderList', false);
+      injectLineupActivityDrawers('seasonLineupLadderList', true);
     };
 
     var origDeletePlayer = window.cv.deletePlayer;
@@ -6591,8 +7045,11 @@
     };
 
     sanitizeStoredGhostLineups();
+    bindQuickSubOnLineupBar();
     injectMinutesColumns();
     injectEditButtonsIntoPbp();
+    injectLineupActivityDrawers('lineupLadderList', false);
+    injectLineupActivityDrawers('seasonLineupLadderList', true);
   }
 
   if (document.readyState === 'loading') {
