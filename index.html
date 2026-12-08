@@ -5877,13 +5877,14 @@
     window.__cvCloudBridge.init();
   </script>
 <!-- ========================================================
-     KINETIC LAB 整合補丁 (V8)：
+     KINETIC LAB 整合補丁 (V9)：
      1. 場上 5 人膠囊「點一下 1 對 1 秒換」免開換人視窗
      2. 標點視窗 iPad 緊湊排版 + 儲存列置底固定 + And-1 / 投失2罰 快捷
      3. 標點視窗「🟢 場上 5 人專屬高亮框」與板凳分區
      4. 時間流水帳「✏️ 修改紀錄」 & 設定面板「✏️ 改名」
      5. 陣容效率卡片「🕒 在場明細」 + 戰術「成功/總次 成功率」
-     6. 先發／換人幽靈 ID 自動清理 & 上場時間 (MIN / MPG)
+     6. 戰術執行成功率區塊同步顯示「成功/總次 成功率」
+     7. 先發／換人幽靈 ID 自動清理 & 上場時間 (MIN / MPG)
      ======================================================== -->
 <style>
   @media (min-width: 640px) {
@@ -6569,7 +6570,7 @@
     };
 
     // --------------------------------------------------------
-    // 功能 4：陣容卡片「🕒 在場明細」+ 戰術「成功/總次 成功率」
+    // 功能 4：陣容卡片「🕒 在場明細」+ 戰術 & 執行成功率「成功/總次 成功率」
     // --------------------------------------------------------
     function parseClockSec(tStr) {
       var parts = String(tStr || '00:00').split(':');
@@ -6609,21 +6610,27 @@
         team: team,
         matches: matches,
         activeQ: activeQ,
+        mfPlayer: !isSeason ? ((document.getElementById('selMatchFilterPlayer') || {}).value || 'ALL') : 'ALL',
+        mfTactic: !isSeason ? ((document.getElementById('selMatchFilterTactic') || {}).value || 'ALL') : 'ALL',
+        mfQuality: !isSeason ? ((document.getElementById('selMatchFilterQuality') || {}).value || 'ALL') : 'ALL',
         sfPlayer: isSeason ? ((document.getElementById('selSeasonPlayer') || {}).value || 'ALL') : 'ALL',
         sfTactic: isSeason ? ((document.getElementById('selSeasonTactic') || {}).value || 'ALL') : 'ALL',
         sfQuality: isSeason ? ((document.getElementById('selSeasonQuality') || {}).value || 'ALL') : 'ALL'
       };
     }
 
-    function eventMatchesScope(e, scope) {
+    function eventMatchesScope(e, scope, applyMatchDropdowns) {
       if (scope.activeQ !== 'ALL' && e.quarter !== scope.activeQ) return false;
-      if (scope.sfPlayer !== 'ALL' && e.playerId !== scope.sfPlayer) return false;
-      if (scope.sfTactic !== 'ALL' && e.tacticId !== scope.sfTactic) return false;
-      if (scope.sfQuality !== 'ALL' && (e.outcome === 'FOUL_BEFORE' || e.outcome === 'TOV' || e.quality !== scope.sfQuality)) return false;
+      var pf = applyMatchDropdowns ? scope.mfPlayer : scope.sfPlayer;
+      var tf = applyMatchDropdowns ? scope.mfTactic : scope.sfTactic;
+      var qf = applyMatchDropdowns ? scope.mfQuality : scope.sfQuality;
+      if (pf !== 'ALL' && e.playerId !== pf) return false;
+      if (tf !== 'ALL' && e.tacticId !== tf) return false;
+      if (qf !== 'ALL' && (e.outcome === 'FOUL_BEFORE' || e.outcome === 'TOV' || e.quality !== qf)) return false;
       return true;
     }
 
-    function computeComboTacticCounts(pids, isSeason) {
+    function computeTacticCounts(pids, isSeason, applyMatchDropdowns) {
       var scope = getScopedMatchesAndFilters(isSeason);
       if (!scope) return {};
       var tNameById = {};
@@ -6632,8 +6639,10 @@
       var counts = {};
       scope.matches.forEach(function(m) {
         (m.events || []).forEach(function(e) {
-          if (!eventMatchesScope(e, scope)) return;
-          if (!Array.isArray(e.lineup) || !pids.every(function(id) { return e.lineup.indexOf(id) !== -1; })) return;
+          if (!eventMatchesScope(e, scope, applyMatchDropdowns)) return;
+          if (pids && pids.length > 0) {
+            if (!Array.isArray(e.lineup) || !pids.every(function(id) { return e.lineup.indexOf(id) !== -1; })) return;
+          }
           var tName = tNameById[e.tacticId];
           if (!tName) return;
           if (!counts[tName]) counts[tName] = { made: 0, total: 0 };
@@ -6646,12 +6655,26 @@
       return counts;
     }
 
-    function annotateCardTacticRates(card, pids, isSeason) {
-      var counts = computeComboTacticCounts(pids, isSeason);
+    function applyCountsToContainer(root, counts) {
+      if (!root) return;
       var names = Object.keys(counts).sort(function(a, b) { return b.length - a.length; });
       if (names.length === 0) return;
 
-      var walker = document.createTreeWalker(card, NodeFilter.SHOW_TEXT, null);
+      root.querySelectorAll('tr').forEach(function(tr) {
+        var rowText = tr.innerText || '';
+        var matched = names.find(function(n) { return rowText.indexOf(n) !== -1; });
+        if (!matched) return;
+        var c = counts[matched];
+        tr.querySelectorAll('td').forEach(function(td) {
+          if (td.children.length > 0) return;
+          var txt = (td.textContent || '').trim();
+          if (/^\d+(?:\.\d+)?%$/.test(txt)) {
+            td.textContent = c.made + '/' + c.total + ' ' + txt;
+          }
+        });
+      });
+
+      var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
       var textNodes = [];
       var node;
       while ((node = walker.nextNode())) {
@@ -6664,11 +6687,30 @@
         names.forEach(function(tName) {
           var c = counts[tName];
           var escaped = tName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-          var re = new RegExp('(' + escaped + '\\s+)(?!\\d+\\/\\d+\\s+)(\\d+(?:\\.\\d+)?%)', 'g');
+          var re = new RegExp('(' + escaped + '[^\\d\\n%]{0,8})(?!\\d+\\/\\d+\\s+)(\\d+(?:\\.\\d+)?%)', 'g');
           val = val.replace(re, '$1' + c.made + '/' + c.total + ' $2');
         });
         tn.nodeValue = val;
       });
+    }
+
+    function annotateExecutionSuccessRates() {
+      var matchCounts = computeTacticCounts(null, false, true);
+      var seasonCounts = computeTacticCounts(null, true, false);
+
+      document.querySelectorAll('[id*="tactic" i], [id*="Tactic"]').forEach(function(el) {
+        if (el.closest('#eventModal, #settingsModal, #seasonAnalyticsView, #seasonSection')) return;
+        if (el.tagName === 'SELECT' || el.tagName === 'OPTION' || el.tagName === 'INPUT') return;
+        applyCountsToContainer(el, matchCounts);
+      });
+
+      var seasonRoot = document.getElementById('seasonAnalyticsView') || document.getElementById('seasonSection');
+      if (seasonRoot) {
+        seasonRoot.querySelectorAll('[id*="tactic" i], [id*="Tactic"]').forEach(function(el) {
+          if (el.tagName === 'SELECT' || el.tagName === 'OPTION' || el.tagName === 'INPUT') return;
+          applyCountsToContainer(el, seasonCounts);
+        });
+      }
     }
 
     function buildLineupLogEntries(pids, isSeason) {
@@ -6695,7 +6737,7 @@
       var entries = [];
       scope.matches.forEach(function(m) {
         (m.events || []).forEach(function(e) {
-          if (!eventMatchesScope(e, scope)) return;
+          if (!eventMatchesScope(e, scope, false)) return;
           if (!containsCombo(e.lineup)) return;
 
           var res = e.outcome === 'MADE' ? (e.is3Pt ? '3分進' : '2分進')
@@ -6778,7 +6820,7 @@
         });
         if (pids.length === 0) return;
 
-        annotateCardTacticRates(card, pids, isSeason);
+        applyCountsToContainer(card, computeTacticCounts(pids, isSeason, false));
 
         if (card.querySelector('.btn-lineup-activity')) return;
 
@@ -6834,6 +6876,7 @@
     window.cv.renderSeasonAnalytics = function() {
       origRenderSeasonAnalytics.apply(this, arguments);
       injectLineupActivityDrawers('seasonLineupLadderList', true);
+      annotateExecutionSuccessRates();
     };
 
     // --------------------------------------------------------
@@ -7091,6 +7134,7 @@
       injectEditButtonsIntoPbp();
       injectLineupActivityDrawers('lineupLadderList', false);
       injectLineupActivityDrawers('seasonLineupLadderList', true);
+      annotateExecutionSuccessRates();
     };
 
     var origApplyRemote = window.cv.applyRemoteState;
@@ -7102,6 +7146,7 @@
       injectEditButtonsIntoPbp();
       injectLineupActivityDrawers('lineupLadderList', false);
       injectLineupActivityDrawers('seasonLineupLadderList', true);
+      annotateExecutionSuccessRates();
     };
 
     var origDeletePlayer = window.cv.deletePlayer;
@@ -7116,6 +7161,7 @@
     injectEditButtonsIntoPbp();
     injectLineupActivityDrawers('lineupLadderList', false);
     injectLineupActivityDrawers('seasonLineupLadderList', true);
+    annotateExecutionSuccessRates();
   }
 
   if (document.readyState === 'loading') {
