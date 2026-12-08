@@ -5877,12 +5877,12 @@
     window.__cvCloudBridge.init();
   </script>
 <!-- ========================================================
-     KINETIC LAB 整合補丁 (V7)：
+     KINETIC LAB 整合補丁 (V8)：
      1. 場上 5 人膠囊「點一下 1 對 1 秒換」免開換人視窗
      2. 標點視窗 iPad 緊湊排版 + 儲存列置底固定 + And-1 / 投失2罰 快捷
      3. 標點視窗「🟢 場上 5 人專屬高亮框」與板凳分區
      4. 時間流水帳「✏️ 修改紀錄」 & 設定面板「✏️ 改名」
-     5. 陣容效率卡片「🕒 在場明細」
+     5. 陣容效率卡片「🕒 在場明細」 + 戰術「成功/總次 成功率」
      6. 先發／換人幽靈 ID 自動清理 & 上場時間 (MIN / MPG)
      ======================================================== -->
 <style>
@@ -6569,7 +6569,7 @@
     };
 
     // --------------------------------------------------------
-    // 功能 4：陣容卡片「🕒 在場明細」
+    // 功能 4：陣容卡片「🕒 在場明細」+ 戰術「成功/總次 成功率」
     // --------------------------------------------------------
     function parseClockSec(tStr) {
       var parts = String(tStr || '00:00').split(':');
@@ -6581,11 +6581,11 @@
       return order[q] || 9;
     }
 
-    function buildLineupLogEntries(pids, isSeason) {
+    function getScopedMatchesAndFilters(isSeason) {
       var st = readRawState();
       var team = getActiveTeamInState(st);
       var season = getActiveSeasonInState(st);
-      if (!team || !season) return [];
+      if (!team || !season) return null;
 
       var matches = [];
       if (isSeason) {
@@ -6605,13 +6605,79 @@
       var qChip = document.querySelector('#matchQuarterFilterBar .view-chip.active');
       var activeQ = (!isSeason && qChip && qChip.id !== 'chipViewALL') ? qChip.id.replace('chipView', '') : 'ALL';
 
-      var sfPlayer = isSeason ? ((document.getElementById('selSeasonPlayer') || {}).value || 'ALL') : 'ALL';
-      var sfTactic = isSeason ? ((document.getElementById('selSeasonTactic') || {}).value || 'ALL') : 'ALL';
-      var sfQuality = isSeason ? ((document.getElementById('selSeasonQuality') || {}).value || 'ALL') : 'ALL';
+      return {
+        team: team,
+        matches: matches,
+        activeQ: activeQ,
+        sfPlayer: isSeason ? ((document.getElementById('selSeasonPlayer') || {}).value || 'ALL') : 'ALL',
+        sfTactic: isSeason ? ((document.getElementById('selSeasonTactic') || {}).value || 'ALL') : 'ALL',
+        sfQuality: isSeason ? ((document.getElementById('selSeasonQuality') || {}).value || 'ALL') : 'ALL'
+      };
+    }
+
+    function eventMatchesScope(e, scope) {
+      if (scope.activeQ !== 'ALL' && e.quarter !== scope.activeQ) return false;
+      if (scope.sfPlayer !== 'ALL' && e.playerId !== scope.sfPlayer) return false;
+      if (scope.sfTactic !== 'ALL' && e.tacticId !== scope.sfTactic) return false;
+      if (scope.sfQuality !== 'ALL' && (e.outcome === 'FOUL_BEFORE' || e.outcome === 'TOV' || e.quality !== scope.sfQuality)) return false;
+      return true;
+    }
+
+    function computeComboTacticCounts(pids, isSeason) {
+      var scope = getScopedMatchesAndFilters(isSeason);
+      if (!scope) return {};
+      var tNameById = {};
+      (scope.team.tactics || []).forEach(function(t) { tNameById[t.id] = t.name; });
+
+      var counts = {};
+      scope.matches.forEach(function(m) {
+        (m.events || []).forEach(function(e) {
+          if (!eventMatchesScope(e, scope)) return;
+          if (!Array.isArray(e.lineup) || !pids.every(function(id) { return e.lineup.indexOf(id) !== -1; })) return;
+          var tName = tNameById[e.tacticId];
+          if (!tName) return;
+          if (!counts[tName]) counts[tName] = { made: 0, total: 0 };
+          counts[tName].total += 1;
+          if (e.outcome === 'MADE' || (e.outcome === 'FOUL_BEFORE' && (e.ftm || 0) > 0)) {
+            counts[tName].made += 1;
+          }
+        });
+      });
+      return counts;
+    }
+
+    function annotateCardTacticRates(card, pids, isSeason) {
+      var counts = computeComboTacticCounts(pids, isSeason);
+      var names = Object.keys(counts).sort(function(a, b) { return b.length - a.length; });
+      if (names.length === 0) return;
+
+      var walker = document.createTreeWalker(card, NodeFilter.SHOW_TEXT, null);
+      var textNodes = [];
+      var node;
+      while ((node = walker.nextNode())) {
+        if (node.parentElement && node.parentElement.closest('.btn-lineup-activity, .lineup-activity-panel')) continue;
+        if (node.nodeValue && node.nodeValue.indexOf('%') !== -1) textNodes.push(node);
+      }
+
+      textNodes.forEach(function(tn) {
+        var val = tn.nodeValue;
+        names.forEach(function(tName) {
+          var c = counts[tName];
+          var escaped = tName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          var re = new RegExp('(' + escaped + '\\s+)(?!\\d+\\/\\d+\\s+)(\\d+(?:\\.\\d+)?%)', 'g');
+          val = val.replace(re, '$1' + c.made + '/' + c.total + ' $2');
+        });
+        tn.nodeValue = val;
+      });
+    }
+
+    function buildLineupLogEntries(pids, isSeason) {
+      var scope = getScopedMatchesAndFilters(isSeason);
+      if (!scope) return [];
 
       var pMap = {}, tMap = {};
-      (team.players || []).forEach(function(p) { pMap[p.id] = '#' + p.num + ' ' + p.name; });
-      (team.tactics || []).forEach(function(t) { tMap[t.id] = t.name; });
+      (scope.team.players || []).forEach(function(p) { pMap[p.id] = '#' + p.num + ' ' + p.name; });
+      (scope.team.tactics || []).forEach(function(t) { tMap[t.id] = t.name; });
 
       var defLabels = {
         STOP: '防守成功',
@@ -6627,12 +6693,9 @@
       }
 
       var entries = [];
-      matches.forEach(function(m) {
+      scope.matches.forEach(function(m) {
         (m.events || []).forEach(function(e) {
-          if (activeQ !== 'ALL' && e.quarter !== activeQ) return;
-          if (sfPlayer !== 'ALL' && e.playerId !== sfPlayer) return;
-          if (sfTactic !== 'ALL' && e.tacticId !== sfTactic) return;
-          if (sfQuality !== 'ALL' && (e.outcome === 'FOUL_BEFORE' || e.outcome === 'TOV' || e.quality !== sfQuality)) return;
+          if (!eventMatchesScope(e, scope)) return;
           if (!containsCombo(e.lineup)) return;
 
           var res = e.outcome === 'MADE' ? (e.is3Pt ? '3分進' : '2分進')
@@ -6651,8 +6714,8 @@
         });
 
         (m.defPoss || []).forEach(function(d) {
-          if (activeQ !== 'ALL' && d.quarter !== activeQ) return;
-          if (sfPlayer !== 'ALL' && (!d.lineup || d.lineup.indexOf(sfPlayer) === -1)) return;
+          if (scope.activeQ !== 'ALL' && d.quarter !== scope.activeQ) return;
+          if (scope.sfPlayer !== 'ALL' && (!d.lineup || d.lineup.indexOf(scope.sfPlayer) === -1)) return;
           if (!containsCombo(d.lineup)) return;
 
           var txt = defLabels[d.outcome] || d.outcome;
@@ -6708,14 +6771,16 @@
       });
 
       container.querySelectorAll('.lineup-rank-item').forEach(function(card) {
-        if (card.querySelector('.btn-lineup-activity')) return;
-
         var pids = [];
         card.querySelectorAll('.badge-capsule').forEach(function(cap) {
           var id = labelToId[cap.innerText.trim()];
           if (id) pids.push(id);
         });
         if (pids.length === 0) return;
+
+        annotateCardTacticRates(card, pids, isSeason);
+
+        if (card.querySelector('.btn-lineup-activity')) return;
 
         var btn = document.createElement('button');
         btn.type = 'button';
@@ -6724,6 +6789,7 @@
         btn.innerText = '🕒 在場明細';
 
         var panel = document.createElement('div');
+        panel.className = 'lineup-activity-panel';
         panel.style.cssText = 'display:none;background:#090e1d;border:1px solid #1e2e4e;border-radius:7px;padding:7px 8px;flex-direction:column;gap:5px;';
 
         btn.onclick = function() {
