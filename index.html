@@ -5877,12 +5877,12 @@
     window.__cvCloudBridge.init();
   </script>
 <!-- ========================================================
-     KINETIC LAB 整合補丁 (V13)：
+     KINETIC LAB 整合補丁 (V14)：
      1. 場上 5 人膠囊「點一下 1 對 1 秒換」免開換人視窗
      2. 標點視窗 iPad 緊湊排版 + 儲存列置底固定 + And-1 / 投失2罰 快捷
      3. 標點視窗「🟢 場上 5 人專屬高亮框」與板凳分區
      4. 時間流水帳「✏️ 修改紀錄」 & 設定面板「✏️ 改名」
-     5. 陣容卡片「🕒 在場明細」+ 全戰術清單（總次數 / FG% / 得分 / PPP，無適合字樣，紅綠底）
+     5. 陣容卡片「🕒 在場明細」+ 起手戰術(含接續次數) + ↪ 該組接續效益
      6. 戰術天梯「成功/總次 成功率」修正 + 獨立「後續銜接效益」副表
      7. 先發／換人幽靈 ID 自動清理 & 上場時間 (MIN / MPG)
      ======================================================== -->
@@ -5968,6 +5968,9 @@
   .ltb-pill.ltb-bad {
     background: rgba(239, 68, 68, 0.2);
     border-color: rgba(239, 68, 68, 0.55);
+  }
+  .ltb-pill.ltb-cont {
+    border-style: dashed;
   }
   .ltb-name {
     font-weight: 800;
@@ -6698,43 +6701,78 @@
       return true;
     }
 
-    function computeTacticCounts(pids, isSeason, applyMatchDropdowns) {
+    function computeComboBreakdown(pids, isSeason) {
       var scope = getScopedMatchesAndFilters(isSeason);
-      if (!scope) return {};
+      if (!scope) return { tactics: {}, conts: {} };
       var tNameById = {};
       (scope.team.tactics || []).forEach(function(t) { tNameById[t.id] = t.name; });
+      var cNameById = {};
+      (scope.team.continuations || []).forEach(function(c) { cNameById[c.id] = c.name; });
 
-      var counts = {};
+      var tactics = {};
+      var conts = {};
+
+      function bump(bucket, key, e, hasCont) {
+        if (!bucket[key]) {
+          bucket[key] = { total: 0, fgm: 0, fga: 0, pts: 0, contN: 0 };
+        }
+        var c = bucket[key];
+        c.total += 1;
+        if (hasCont) c.contN += 1;
+        if (e.outcome === 'MADE') {
+          c.fgm += 1;
+          c.fga += 1;
+          c.pts += (e.is3Pt ? 3 : 2);
+        } else if (e.outcome === 'MISS') {
+          c.fga += 1;
+        }
+        c.pts += (parseInt(e.ftm, 10) || 0);
+      }
+
       scope.matches.forEach(function(m) {
         (m.events || []).forEach(function(e) {
-          if (!eventMatchesScope(e, scope, applyMatchDropdowns)) return;
-          if (pids && pids.length > 0) {
-            if (!Array.isArray(e.lineup) || !pids.every(function(id) { return e.lineup.indexOf(id) !== -1; })) return;
-          }
+          if (!eventMatchesScope(e, scope, false)) return;
+          if (!Array.isArray(e.lineup) || !pids.every(function(id) { return e.lineup.indexOf(id) !== -1; })) return;
+
+          var hasCont = !!(e.continuationId && e.continuationId !== 'c0');
           var tName = tNameById[e.tacticId];
-          if (!tName) return;
-          if (!counts[tName]) {
-            counts[tName] = { made: 0, total: 0, fgm: 0, fga: 0, pts: 0 };
+          if (tName) bump(tactics, tName, e, hasCont);
+
+          if (hasCont) {
+            var cName = cNameById[e.continuationId] || e.continuationId;
+            bump(conts, cName, e, false);
           }
-          var c = counts[tName];
-          c.total += 1;
-          if (e.outcome === 'MADE' || (e.outcome === 'FOUL_BEFORE' && (e.ftm || 0) > 0)) {
-            c.made += 1;
-          }
-          if (e.outcome === 'MADE') {
-            c.fgm += 1;
-            c.fga += 1;
-            c.pts += (e.is3Pt ? 3 : 2);
-          } else if (e.outcome === 'MISS') {
-            c.fga += 1;
-          }
-          c.pts += (parseInt(e.ftm, 10) || 0);
         });
       });
-      return counts;
+
+      return { tactics: tactics, conts: conts };
     }
 
-    function renderComboTacticBreakdown(card, counts) {
+    function pillHtml(name, s, isCont) {
+      var ppp = s.total > 0 ? (s.pts / s.total) : 0;
+      var fgPct = s.fga > 0 ? Math.round((s.fgm / s.fga) * 100) : null;
+
+      var cls = 'ltb-pill' + (isCont ? ' ltb-cont' : '');
+      if (s.total >= 2) {
+        if (ppp >= 1.05 || (fgPct !== null && fgPct >= 50 && ppp >= 0.90)) {
+          cls += ' ltb-good';
+        } else if (ppp <= 0.70 || (fgPct !== null && fgPct < 35 && ppp < 0.85)) {
+          cls += ' ltb-bad';
+        }
+      }
+
+      var prefix = isCont ? '↪ ' : '';
+      var contTag = (!isCont && s.contN > 0) ? (' · 接續 ' + s.contN) : '';
+      var fgTxt = s.fga > 0 ? ('命中 ' + s.fgm + '/' + s.fga + ' (' + fgPct + '%)') : '無出手';
+      var ptsTxt = '得 ' + s.pts + ' 分 (' + ppp.toFixed(2) + ' PPP)';
+
+      return '<div class="' + cls + '">' +
+        '<span class="ltb-name">' + prefix + escapeHtml(name) + ' · 總 ' + s.total + ' 次' + contTag + '</span>' +
+        '<span class="ltb-meta">' + fgTxt + ' · ' + ptsTxt + '</span>' +
+      '</div>';
+    }
+
+    function renderComboTacticBreakdown(card, breakdown) {
       Array.from(card.children).forEach(function(child) {
         if (child.classList.contains('btn-lineup-activity') || child.classList.contains('lineup-activity-panel')) return;
         if (child.classList.contains('lineup-tactic-breakdown')) return;
@@ -6751,40 +6789,21 @@
         else card.appendChild(wrap);
       }
 
-      var rows = Object.keys(counts).map(function(name) {
-        return { name: name, stat: counts[name] };
-      }).sort(function(a, b) {
-        if (b.stat.total !== a.stat.total) return b.stat.total - a.stat.total;
-        return b.stat.pts - a.stat.pts;
-      });
-
-      if (rows.length === 0) {
-        wrap.innerHTML = '';
-        return;
+      function sortBucket(bucket) {
+        return Object.keys(bucket).map(function(name) {
+          return { name: name, stat: bucket[name] };
+        }).sort(function(a, b) {
+          if (b.stat.total !== a.stat.total) return b.stat.total - a.stat.total;
+          return b.stat.pts - a.stat.pts;
+        });
       }
 
-      wrap.innerHTML = rows.map(function(item) {
-        var s = item.stat;
-        var ppp = s.total > 0 ? (s.pts / s.total) : 0;
-        var fgPct = s.fga > 0 ? Math.round((s.fgm / s.fga) * 100) : null;
+      var tacticRows = sortBucket(breakdown.tactics);
+      var contRows = sortBucket(breakdown.conts);
 
-        var cls = 'ltb-pill';
-        if (s.total >= 2) {
-          if (ppp >= 1.05 || (fgPct !== null && fgPct >= 50 && ppp >= 0.90)) {
-            cls += ' ltb-good';
-          } else if (ppp <= 0.70 || (fgPct !== null && fgPct < 35 && ppp < 0.85)) {
-            cls += ' ltb-bad';
-          }
-        }
-
-        var fgTxt = s.fga > 0 ? ('命中 ' + s.fgm + '/' + s.fga + ' (' + fgPct + '%)') : '無出手';
-        var ptsTxt = '得 ' + s.pts + ' 分 (' + ppp.toFixed(2) + ' PPP)';
-
-        return '<div class="' + cls + '">' +
-          '<span class="ltb-name">' + escapeHtml(item.name) + ' · 總 ' + s.total + ' 次</span>' +
-          '<span class="ltb-meta">' + fgTxt + ' · ' + ptsTxt + '</span>' +
-        '</div>';
-      }).join('');
+      wrap.innerHTML =
+        tacticRows.map(function(it) { return pillHtml(it.name, it.stat, false); }).join('') +
+        contRows.map(function(it) { return pillHtml(it.name, it.stat, true); }).join('');
     }
 
     function applyCountsToTable(root) {
@@ -7023,7 +7042,7 @@
         });
         if (pids.length === 0) return;
 
-        renderComboTacticBreakdown(card, computeTacticCounts(pids, isSeason, false));
+        renderComboTacticBreakdown(card, computeComboBreakdown(pids, isSeason));
 
         if (card.querySelector('.btn-lineup-activity')) return;
 
