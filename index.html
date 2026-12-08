@@ -5877,12 +5877,12 @@
     window.__cvCloudBridge.init();
   </script>
 <!-- ========================================================
-     KINETIC LAB 整合補丁 (V9)：
+     KINETIC LAB 整合補丁 (V10)：
      1. 場上 5 人膠囊「點一下 1 對 1 秒換」免開換人視窗
      2. 標點視窗 iPad 緊湊排版 + 儲存列置底固定 + And-1 / 投失2罰 快捷
      3. 標點視窗「🟢 場上 5 人專屬高亮框」與板凳分區
      4. 時間流水帳「✏️ 修改紀錄」 & 設定面板「✏️ 改名」
-     5. 陣容效率卡片「🕒 在場明細」 + 戰術「成功/總次 成功率」
+     5. 陣容卡片「🕒 在場明細」 + 每個組合戰術成功率上方顯示「成功 X / 總 Y 次」
      6. 戰術執行成功率區塊同步顯示「成功/總次 成功率」
      7. 先發／換人幽靈 ID 自動清理 & 上場時間 (MIN / MPG)
      ======================================================== -->
@@ -5943,6 +5943,14 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 6px;
+  }
+  .tactic-count-above {
+    font-size: 10px;
+    font-weight: 700;
+    color: #93c5fd;
+    font-family: monospace;
+    line-height: 1.2;
+    margin-bottom: 1px;
   }
 </style>
 <script>
@@ -6570,7 +6578,7 @@
     };
 
     // --------------------------------------------------------
-    // 功能 4：陣容卡片「🕒 在場明細」+ 戰術 & 執行成功率「成功/總次 成功率」
+    // 功能 4：陣容卡片「🕒 在場明細」+ 每個組合戰術成功率上方加次數
     // --------------------------------------------------------
     function parseClockSec(tStr) {
       var parts = String(tStr || '00:00').split(':');
@@ -6655,6 +6663,56 @@
       return counts;
     }
 
+    function insertCountAbovePctInBlock(block, countObj) {
+      var walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT, null);
+      var pctNode = null;
+      var node;
+      while ((node = walker.nextNode())) {
+        if (node.parentElement && node.parentElement.closest('.tactic-count-above')) continue;
+        if (node.nodeValue && /\d+(?:\.\d+)?%/.test(node.nodeValue)) {
+          pctNode = node;
+          break;
+        }
+      }
+      if (!pctNode || !pctNode.parentElement) return;
+
+      var anchor = pctNode.parentElement;
+      if (anchor.previousElementSibling && anchor.previousElementSibling.classList.contains('tactic-count-above')) {
+        anchor.previousElementSibling.innerText = '成功 ' + countObj.made + ' / 總 ' + countObj.total + ' 次';
+        return;
+      }
+
+      var badge = document.createElement('div');
+      badge.className = 'tactic-count-above';
+      badge.innerText = '成功 ' + countObj.made + ' / 總 ' + countObj.total + ' 次';
+
+      if (anchor === block) {
+        block.insertBefore(badge, pctNode);
+      } else {
+        anchor.parentElement.insertBefore(badge, anchor);
+      }
+    }
+
+    function annotateComboTacticsAbovePct(card, counts) {
+      var names = Object.keys(counts).sort(function(a, b) { return b.length - a.length; });
+      if (names.length === 0) return;
+
+      names.forEach(function(tName) {
+        var candidates = Array.from(card.querySelectorAll('div, span, li')).filter(function(el) {
+          if (el.closest('.btn-lineup-activity, .lineup-activity-panel, .badge-capsule, .tactic-count-above')) return false;
+          var txt = el.innerText || '';
+          return txt.indexOf(tName) !== -1 && /\d+(?:\.\d+)?%/.test(txt);
+        });
+        if (candidates.length === 0) return;
+
+        // 取包含戰術名與百分比的最內層區塊，避免整張卡片被當成同一塊
+        candidates.sort(function(a, b) { return (a.innerText || '').length - (b.innerText || '').length; });
+        var target = candidates[0];
+        if (target.querySelectorAll('.badge-capsule').length >= 3) return;
+        insertCountAbovePctInBlock(target, counts[tName]);
+      });
+    }
+
     function applyCountsToContainer(root, counts) {
       if (!root) return;
       var names = Object.keys(counts).sort(function(a, b) { return b.length - a.length; });
@@ -6678,7 +6736,7 @@
       var textNodes = [];
       var node;
       while ((node = walker.nextNode())) {
-        if (node.parentElement && node.parentElement.closest('.btn-lineup-activity, .lineup-activity-panel')) continue;
+        if (node.parentElement && node.parentElement.closest('.btn-lineup-activity, .lineup-activity-panel, .tactic-count-above')) continue;
         if (node.nodeValue && node.nodeValue.indexOf('%') !== -1) textNodes.push(node);
       }
 
@@ -6820,7 +6878,7 @@
         });
         if (pids.length === 0) return;
 
-        applyCountsToContainer(card, computeTacticCounts(pids, isSeason, false));
+        annotateComboTacticsAbovePct(card, computeTacticCounts(pids, isSeason, false));
 
         if (card.querySelector('.btn-lineup-activity')) return;
 
